@@ -1,0 +1,124 @@
+name: Build Wan engine (sd.cpp CUDA, T4)
+
+# Builds the stable-diffusion.cpp engine used by the Wan Studio notebook once,
+# so Colab/Kaggle sessions download it in seconds instead of compiling for hours.
+on:
+  workflow_dispatch:
+    inputs:
+      sd_sha:
+        description: "stable-diffusion.cpp commit"
+        default: "52491bd9f1fc15281791723bdff13baab7fd6819"
+      cuda_arch:
+        description: "CUDA arch (75 = T4)"
+        default: "75"
+
+env:
+  SD_SHA: ${{ inputs.sd_sha || '52491bd9f1fc15281791723bdff13baab7fd6819' }}
+  CUDA_ARCH: ${{ inputs.cuda_arch || '75' }}
+  ASSET: sd-cli-cuda12-sm75.tar.gz
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    container: nvidia/cuda:12.6.3-devel-ubuntu22.04
+    steps:
+      - name: Tools
+        run: |
+          apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q git python3-pip patchelf file
+          pip3 install -q cmake ninja
+          cmake --version | head -1; nvcc --version | tail -1; nproc; free -g; df -h / | tail -1
+
+      - name: Source
+        run: |
+          git clone -q https://github.com/leejet/stable-diffusion.cpp sdcpp
+          cd sdcpp
+          git checkout -q "$SD_SHA"
+          git submodule update -q --init --recursive
+          git log -1 --format='%h %cd' --date=short
+
+      - name: Configure
+        run: |
+          cmake -S sdcpp -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSD_CUDA=ON \
+            -DCMAKE_CUDA_ARCHITECTURES="$CUDA_ARCH" \
+            -DGGML_NATIVE=OFF \
+            -DBUILD_SHARED_LIBS=OFF
+
+      - name: Build
+        run: |
+          cmake --build build --target sd-cli -j "$(nproc)" || cmake --build build -j "$(nproc)"
+
+      - name: Package (binary + CUDA runtime libs)
+        run: |
+          set -e
+          BIN=$(find build -type f -name sd-cli | head -1)
+          test -n "$BIN"
+          mkdir -p dist
+          cp "$BIN" dist/sd-cli
+          # any shared libs produced by the build
+          find build -type f -name '*.so*' -exec cp {} dist/ \; || true
+          # bundle the CUDA runtime libs sd-cli needs (never the libcuda driver stub)
+          ldd dist/sd-cli | awk '$3 ~ /^\/usr\/local\/cuda/ && $3 !~ /stubs/ {print $3}' | sort -u | while read -r l; do
+            cp -L "$l" dist/
+          done
+          # find bundled libs next to the binary, also for their own dependencies
+          patchelf --force-rpath --set-rpath '$ORIGIN' dist/sd-cli
+          chmod +x dist/sd-cli
+          echo "--- ldd (libcuda.so.1 comes from the GPU driver at runtime)"
+          ldd dist/sd-cli || true
+          if ldd dist/sd-cli | grep "not found" | grep -v "libcuda.so.1"; then echo "unbundled libs above"; exit 1; fi
+          ls -la dist
+
+      - name: Smoke test (--help, no GPU here)
+        run: |
+          mkdir -p /tmp/stub
+          ln -sf /usr/local/cuda/lib64/stubs/libcuda.so /tmp/stub/libcuda.so.1
+          LD_LIBRARY_PATH=/tmp/stub ./dist/sd-cli --help > help.txt 2>&1 || true
+          head -15 help.txt
+          missing=0
+          for f in --high-noise-diffusion-model --high-noise-steps --mmap --lora-model-dir --video-frames --flow-shift --vae-tiling; do
+            if grep -q -- "$f" help.txt; then echo "ok $f"; else echo "MISSING $f"; missing=1; fi
+          done
+          # not fatal: the stub driver can stop --help early; the notebook re-checks on the real GPU
+          [ $missing = 0 ] || echo "::warning::some flags not seen in --help (stub driver?)"
+
+      - name: Tarball
+        run: |
+          tar -C dist -czf "$ASSET" .
+          ls -la "$ASSET"
+          sha256sum "$ASSET" | tee "$ASSET.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine
+          path: |
+            ${{ env.ASSET }}
+            ${{ env.ASSET }}.sha256
+          compression-level: 0
+          retention-days: 3
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "engine-${{ github.run_number }}" "$ASSET" "$ASSET.sha256" \
+            --repo "${{ github.repository }}" \
+            --title "Wan engine #${{ github.run_number }} (sd.cpp ${SD_SHA:0:7}, CUDA 12.6, sm_${CUDA_ARCH})" \
+            --notes "stable-diffusion.cpp ${SD_SHA} built for NVIDIA T4 (sm_${CUDA_ARCH}). Contains sd-cli plus the CUDA runtime libs it needs." \
+            --latest
