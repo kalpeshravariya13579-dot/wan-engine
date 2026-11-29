@@ -29,8 +29,14 @@ jobs:
     steps:
       - name: Tools
         run: |
-          apt-get update -q
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -q git python3-pip patchelf file
+          # Azure's Ubuntu mirror is close to GitHub runners; archive.ubuntu.com sometimes times out
+          sed -i -E 's#http://(archive|security)\.ubuntu\.com#http://azure.archive.ubuntu.com#g' /etc/apt/sources.list
+          for i in 1 2 3; do
+            apt-get -o Acquire::Retries=5 update -q && \
+            DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y -q git python3-pip patchelf file && break
+            echo "apt failed (try $i), retrying in 20s"; sleep 20
+          done
+          command -v pip3 && command -v patchelf
           pip3 install -q cmake ninja
           cmake --version | head -1; nvcc --version | tail -1; nproc; free -g; df -h / | tail -1
 
