@@ -9,4 +9,4 @@ Ready-made [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp
 !mkdir -p /kaggle/working/wanstudio_bin && cd /kaggle/working/wanstudio_bin && wget -q https://github.com/kalpeshravariya13579-dot/wan-engine/releases/latest/download/sd-cli-cuda12-sm75.tar.gz && tar xzf sd-cli-cuda12-sm75.tar.gz && rm sd-cli-cuda12-sm75.tar.gz && ls
 ```
 
-The tarball holds `sd-cli` plus the CUDA 12 runtime libs it needs (`libcudart`, `libcublas`, `libcublasLt`), found next to the binary via `RPATH=$ORIGIN`. The GPU driver (`libcuda.so.1`) comes from the machine.
+The tarball holds `sd-cli` plus the CUDA 12 runtime libs it needs (`libcudart`, `libcublas`, `libcublasLt`, `libnccl`), found next to the binary via `RPATH=$ORIGIN`. The GPU driver (`libcuda.so.1`) comes from the machine.
